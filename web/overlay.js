@@ -76,6 +76,7 @@
   const boxes = new Map();
   let ticker = null;
   let observer = null;
+  let resizeObs = null;
   let seededAt = null;
 
   function ensureHost(region) {
@@ -189,14 +190,29 @@
     return Math.min(region.w, region.h) / REGION_REF;
   }
 
+  // Alignment, as the three CSS properties it drives. Auto-fit is always centred
+  // (the fill percentage is its margin), so this is consulted in manual mode only.
+  const ALIGN = {
+    center: { flex: 'center', text: 'center', origin: 'center center' },
+    left: { flex: 'flex-start', text: 'left', origin: 'left center' },
+    right: { flex: 'flex-end', text: 'right', origin: 'right center' },
+  };
+
   function styles(style) {
     // The box *is* the drawn region: it fills the host frame, which is sized to
     // the region, so what the operator draws in the editor is what stands on the
-    // screen. Content is scaled by the region and centred inside -- so a bigger
-    // rectangle is a bigger badge, not a big empty block, and overflow is clipped
-    // to keep it within what was drawn. Sizes are in vmin so one configuration
-    // looks the same on a 1080p panel and a portrait 4K one.
+    // screen. The content lives in `.fitwrap` inside it; in auto-fit mode that
+    // wrapper is scaled (in `render`) to fill the box, and in manual mode it keeps
+    // the font size and spacing the operator set. Sizes are in vmin so one
+    // configuration looks the same on a 1080p panel and a portrait 4K one.
     const scale = regionScale(style.region);
+    const auto = style.fit === 'auto';
+    const align = auto ? ALIGN.center : (ALIGN[style.align] || ALIGN.center);
+    // Auto-fit uses the fill percentage for its breathing room, so the box itself
+    // carries no padding then -- padding would be counted twice.
+    const pad = auto ? '0' : `${style.padding}em ${style.padding * 1.4}em`;
+    const gap = auto ? '0.5em' : `${style.gap}em`;
+    const iconMax = auto ? 6 : style.icon_max;
     return `
       :host { all: initial; }
       .box {
@@ -205,11 +221,9 @@
         width: 100%;
         height: 100%;
         display: flex;
-        flex-direction: column;
         align-items: center;
-        justify-content: center;
-        gap: 0.5em;
-        padding: 0.5em 0.7em;
+        justify-content: ${align.flex};
+        padding: ${pad};
         border-radius: 0.5em;
         background: ${boxBackground(style)};
         color: ${rgba(style.color, style.color_alpha)};
@@ -217,16 +231,24 @@
         font-size: ${style.size * scale}vmin;
         line-height: 1.25;
         font-weight: 600;
-        text-align: center;
-        white-space: pre-wrap;
-        overflow-wrap: anywhere;
         overflow: hidden;
       }
       .box.plain { background: transparent; padding: 0; border-radius: 0; }
-      .layer { display: flex; flex-direction: column; align-items: center; gap: 0.3em; }
+      .fitwrap {
+        display: flex;
+        flex-direction: column;
+        align-items: ${align.flex};
+        justify-content: center;
+        gap: ${gap};
+        text-align: ${align.text};
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        transform-origin: ${align.origin};
+      }
+      .layer { display: flex; flex-direction: column; align-items: ${align.flex}; gap: 0.3em; }
       .clock { font-variant-numeric: tabular-nums; font-size: 1.6em; font-weight: 700; }
       .date { opacity: 0.85; font-size: 0.85em; font-weight: 500; }
-      img.logo { max-width: 100%; max-height: 6em; object-fit: contain; }
+      img.logo { max-width: 100%; max-height: ${iconMax}em; object-fit: contain; }
       .qr { width: ${style.qr_size * scale}vmin; height: ${style.qr_size * scale}vmin; display: block;
              background: #fff; border-radius: 0.3em; }
       /* The QR row is flex, so text-align does not reach it -- it is centred too. */
@@ -357,6 +379,46 @@
     }
   }
 
+  // Auto-fit: scale the content wrapper so it fills the box to `autoFill` percent,
+  // keeping the aspect ratio and anchoring to the box's alignment edge. A manual
+  // box has `autoFill` 0, so this resets its transform and leaves the size the
+  // operator chose. `offsetWidth/Height` is the untransformed layout size, which
+  // is what must be measured; the box's own inner size comes from `clientWidth`.
+  function fitBox(entry) {
+    const { box, fitwrap, autoFill } = entry;
+    if (!box || !fitwrap) return;
+    fitwrap.style.transform = 'none';
+    if (!autoFill) return;
+    const bw = box.clientWidth;
+    const bh = box.clientHeight;
+    const fw = fitwrap.offsetWidth;
+    const fh = fitwrap.offsetHeight;
+    if (!bw || !bh || !fw || !fh) return;
+    const k = (autoFill / 100) * Math.min(bw / fw, bh / fh);
+    if (Number.isFinite(k) && k > 0) fitwrap.style.transform = `scale(${k})`;
+  }
+
+  function fitAll() {
+    for (const entry of boxes.values()) fitBox(entry);
+  }
+
+  // Measure after a layout pass, or the natural size reads back as 0.
+  function scheduleFit() {
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(fitAll);
+    else fitAll();
+  }
+
+  // One observer for every box: the panel can change size (a resolution change, a
+  // rotate) without the overlay being re-applied, and an auto-fit box has to
+  // follow it. Harmless for a manual box -- `fitBox` resets and returns.
+  function observeResize(entry) {
+    if (typeof ResizeObserver !== 'function') return;
+    if (!resizeObs) {
+      resizeObs = new ResizeObserver(() => scheduleFit());
+    }
+    try { resizeObs.observe(entry.box); } catch (_) { /* detached */ }
+  }
+
   function render() {
     const active = suspended ? [] : layers().filter(hasContent);
     if (!active.length) {
@@ -384,15 +446,18 @@
       }
     }
 
-    for (const [, { region, layers: group }] of grouped) {
+    for (const [key, { region, layers: group }] of grouped) {
       const { shadow } = ensureHost(region);
       const css = styles(group[0]);
 
       const box = document.createElement('div');
       box.className = 'box' + (group[0].plain ? ' plain' : '');
+      const fitwrap = document.createElement('div');
+      fitwrap.className = 'fitwrap';
       for (const layer of group) {
-        box.appendChild(renderLayer(layer));
+        fitwrap.appendChild(renderLayer(layer));
       }
+      box.appendChild(fitwrap);
 
       if (adoptSheet(shadow, css)) {
         shadow.replaceChildren(box);
@@ -401,7 +466,25 @@
         style.textContent = css;
         shadow.replaceChildren(style, box);
       }
+
+      // Remember what auto-fit needs: the fill fraction (0 in manual mode, which
+      // turns scaling off) and the two elements it measures.
+      const entry = boxes.get(key);
+      if (entry) {
+        entry.box = box;
+        entry.fitwrap = fitwrap;
+        entry.autoFill = group[0].fit === 'auto' ? group[0].fill : 0;
+        observeResize(entry);
+        // An image changes the content's size only once it has loaded, so refit
+        // then -- the natural size before load is the empty alt box.
+        for (const img of fitwrap.querySelectorAll('img')) {
+          img.addEventListener('load', () => fitBox(entry), { once: true });
+        }
+      }
     }
+
+    // Measure after the browser has laid the boxes out, or the natural size is 0.
+    scheduleFit();
 
     tick();
 
@@ -415,17 +498,26 @@
 
   function tick() {
     const now = new Date();
-    for (const { shadow } of boxes.values()) {
+    let refit = false;
+    for (const entry of boxes.values()) {
+      const { shadow } = entry;
       for (const node of shadow.querySelectorAll('[data-clock]')) {
         node.textContent = formatTime(now, node.dataset.clock === 'seconds');
       }
       for (const node of shadow.querySelectorAll('[data-date]')) {
         node.textContent = formatDate(now);
       }
+      // The clock and date change width, so an auto-fit box has to be remeasured;
+      // a manual one keeps its size and needs none.
+      if (entry.autoFill) refit = true;
     }
+    if (refit) scheduleFit();
   }
 
   function dropBox(position, entry) {
+    if (resizeObs && entry.box) {
+      try { resizeObs.unobserve(entry.box); } catch (_) { /* already gone */ }
+    }
     if (entry.host.hidePopover) {
       try { entry.host.hidePopover(); } catch (_) { /* not shown */ }
     }
@@ -442,6 +534,11 @@
 
   const DEFAULTS = {
     size: 2.4, qr_size: 14,
+    // The spacing knobs the operator sets by hand in manual mode, with the
+    // defaults matching what this runtime used to hardcode. `fit: 'auto'` makes
+    // the box scale its content to fill, and then `fill` (percent) is the only
+    // lever -- padding/gap/align are the manual path's.
+    fit: 'manual', fill: 90, padding: 0.5, gap: 0.5, icon_max: 6, align: 'center',
     background_color: '#000000', background_alpha: 0.65, plain: false,
     background_css: '', color: '#ffffff', color_alpha: 1,
     region: { x: 18, y: 20, w: 6, h: 4 },
@@ -449,10 +546,13 @@
 
   function normalize(layer) {
     const merged = { ...DEFAULTS, ...layer };
-    for (const key of ['size', 'qr_size', 'background_alpha', 'color_alpha']) {
+    for (const key of ['size', 'qr_size', 'background_alpha', 'color_alpha',
+                       'fill', 'padding', 'gap', 'icon_max']) {
       const value = Number(merged[key]);
       merged[key] = Number.isFinite(value) ? value : DEFAULTS[key];
     }
+    if (merged.fit !== 'auto') merged.fit = 'manual';
+    if (!['center', 'left', 'right'].includes(merged.align)) merged.align = 'center';
     if (!validRegion(merged.region)) merged.region = DEFAULTS.region;
     return merged;
   }

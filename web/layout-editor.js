@@ -325,6 +325,21 @@
 
     return {
       root,
+      // Box mode only: place the box at a region, or clear it (null) back to the
+      // global box. Lets a caller adopt a region without rebuilding the editor.
+      setRegion(region) {
+        if (!boxMode) return;
+        const ok = region && [region.x, region.y, region.w, region.h]
+          .every((n) => Number.isFinite(Number(n)));
+        if (ok) {
+          setBox([region.x, region.y, region.w, region.h]);
+        } else {
+          widgets.length = 0;
+          editors.clear();
+          selected = null;
+          render();
+        }
+      },
       read() {
         if (boxMode) {
           const b = widgets[0] && widgets[0].box;

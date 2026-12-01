@@ -228,6 +228,14 @@
         <label><input type="checkbox" id="ovHideCast" /> während einer Übertragung ausblenden</label>
       </p>
       <p>
+        <label>Anzeigen auf:</label>
+        <label class="inline"><input type="radio" name="ovScreens" value="all" checked /> allen Bildschirmen</label>
+        <label class="inline"><input type="radio" name="ovScreens" value="some" /> nur folgenden</label>
+      </p>
+      <div id="ovScreenList" hidden>
+        <p class="muted" id="ovScreenEmpty" hidden>Keine Bildschirme deklariert.</p>
+      </div>
+      <p>
         <label><input type="checkbox" id="ovClock" /> Uhr</label>
         <label><input type="checkbox" id="ovSeconds" /> mit Sekunden</label>
         <label><input type="checkbox" id="ovDate" /> Datum</label>
@@ -259,6 +267,36 @@
         <label for="ovQrSize">QR-Größe:</label>
         <input type="number" id="ovQrSize" step="1" min="4" max="60" size="4" /> vmin
       </p>
+      <p>
+        <label>Darstellung:</label>
+        <label class="inline"><input type="radio" name="ovFit" value="manual" checked /> manuell</label>
+        <label class="inline"><input type="radio" name="ovFit" value="auto" /> Auto-Fit</label>
+      </p>
+      <div id="ovFitAuto" hidden>
+        <p>
+          <label for="ovFill">Füllung:</label>
+          <input type="number" id="ovFill" step="1" min="10" max="100" size="4" /> %
+          <span class="muted">Anteil der Box, den der Inhalt ausfüllt — der Rest ist Rand.</span>
+        </p>
+      </div>
+      <div id="ovFitManual">
+        <p>
+          <label for="ovPadding">Innenabstand:</label>
+          <input type="number" id="ovPadding" step="0.1" min="0" max="4" size="4" /> em
+          <label for="ovGap">Abstand:</label>
+          <input type="number" id="ovGap" step="0.1" min="0" max="4" size="4" /> em
+        </p>
+        <p>
+          <label for="ovIconMax">Icon-Höhe max.:</label>
+          <input type="number" id="ovIconMax" step="0.5" min="0.5" max="30" size="4" /> em
+          <label for="ovAlign">Ausrichtung:</label>
+          <select id="ovAlign">
+            <option value="center">zentriert</option>
+            <option value="left">links</option>
+            <option value="right">rechts</option>
+          </select>
+        </p>
+      </div>
       <p>
         <label for="ovBackgroundColor">Hintergrund:</label>
         <input type="color" id="ovBackgroundColor" />
@@ -766,6 +804,8 @@
       enabled: 'ovEnabled', text: 'ovText', show_clock: 'ovClock',
       show_seconds: 'ovSeconds', show_date: 'ovDate', qr_text: 'ovQrText',
       qr_label: 'ovQrLabel', size: 'ovSize', qr_size: 'ovQrSize',
+      fill: 'ovFill', padding: 'ovPadding', gap: 'ovGap', icon_max: 'ovIconMax',
+      align: 'ovAlign',
       hide_during_cast: 'ovHideCast',
       background_color: 'ovBackgroundColor', plain: 'ovPlain',
       background_css: 'ovBackgroundCss', color: 'ovColor',
@@ -814,6 +854,54 @@
       }
     }
 
+    const fitInputs = () => [...document.querySelectorAll('input[name="ovFit"]')];
+
+    // Auto-fit and manual have different knobs, so only the chosen set is shown:
+    // padding/gap/icon/alignment are the manual path's, the fill percentage is
+    // auto's. The `size` field stays for both -- in auto it is the base the
+    // content is scaled from, in manual it is the font size outright.
+    function syncFit() {
+      const chosen = (fitInputs().find((i) => i.checked) || {}).value || 'manual';
+      document.getElementById('ovFitAuto').hidden = chosen !== 'auto';
+      document.getElementById('ovFitManual').hidden = chosen !== 'manual';
+    }
+
+    // The global overlay can be pinned to some screens. The checkboxes are built
+    // from the declared displays; an empty selection means every screen, which is
+    // why "all" shows no list. The remembered selection is applied whenever the
+    // boxes are (re)built, since the display list arrives asynchronously.
+    let overlayScreenSel = [];
+    const screenInputs = () => [...document.querySelectorAll('input[name="ovScreens"]')];
+
+    function syncScreens() {
+      const some = (screenInputs().find((i) => i.checked) || {}).value === 'some';
+      document.getElementById('ovScreenList').hidden = !some;
+    }
+
+    function buildScreenBoxes(list) {
+      const host = document.getElementById('ovScreenList');
+      for (const old of [...host.querySelectorAll('label.screen')]) old.remove();
+      const screens = Array.isArray(list) ? list : [];
+      document.getElementById('ovScreenEmpty').hidden = screens.length > 0;
+      for (const d of screens) {
+        const label = el('label', { class: 'inline screen' });
+        const cb = el('input', { type: 'checkbox', value: d.name });
+        cb.checked = overlayScreenSel.includes(d.name);
+        const name = d.label && d.label !== d.name ? `${d.label} (${d.name})` : d.name;
+        label.append(cb, ' ', name);
+        host.append(label);
+      }
+    }
+
+    function applyScreenSelection() {
+      const some = overlayScreenSel.length > 0;
+      for (const input of screenInputs()) input.checked = input.value === (some ? 'some' : 'all');
+      for (const cb of document.querySelectorAll('#ovScreenList input[type="checkbox"]')) {
+        cb.checked = overlayScreenSel.includes(cb.value);
+      }
+      syncScreens();
+    }
+
     let castSenderUrl = '';
 
     // The overlay's box, placed on the grid. Mounted once and left alone on
@@ -825,6 +913,8 @@
       .then((list) => {
         const d = Array.isArray(list) ? list[0] : null;
         if (d && d.viewport_width && d.viewport_height) overlayAspect = d.viewport_width / d.viewport_height;
+        buildScreenBoxes(list);
+        applyScreenSelection();
       })
       .catch(() => { /* keep the 16:9 default */ });
 
@@ -865,6 +955,13 @@
         : ((overlay.qr_text || '').trim() ? 'text' : 'none');
       for (const input of qrSourceInputs()) input.checked = input.value === source;
       syncQrSource();
+
+      const fit = overlay.fit === 'auto' ? 'auto' : 'manual';
+      for (const input of fitInputs()) input.checked = input.value === fit;
+      syncFit();
+
+      overlayScreenSel = Array.isArray(overlay.screens) ? overlay.screens.slice() : [];
+      applyScreenSelection();
     }
 
     // Only images: offering a PDF here would produce a broken image on a screen
@@ -907,6 +1004,13 @@
       const chosen = (qrSourceInputs().find((i) => i.checked) || {}).value || 'text';
       body.qr_source = chosen === 'cast' ? 'cast' : 'text';
       if (chosen !== 'text') body.qr_text = '';
+
+      body.fit = (fitInputs().find((i) => i.checked) || {}).value === 'auto' ? 'auto' : 'manual';
+
+      const someScreens = (screenInputs().find((i) => i.checked) || {}).value === 'some';
+      body.screens = someScreens
+        ? [...document.querySelectorAll('#ovScreenList input[type="checkbox"]:checked')].map((c) => c.value)
+        : [];
 
       for (const [key, [slider]] of Object.entries(alphas)) {
         body[key] = Number(document.getElementById(slider).value) / 100;
@@ -991,6 +1095,8 @@
     });
 
     for (const input of qrSourceInputs()) input.addEventListener('change', syncQrSource);
+    for (const input of fitInputs()) input.addEventListener('change', syncFit);
+    for (const input of screenInputs()) input.addEventListener('change', syncScreens);
     for (const id of ['ovBackgroundAlpha', 'ovColorAlpha', 'ovPlain', 'ovBackgroundCss']) {
       document.getElementById(id).addEventListener('input', syncAlphaOutputs);
       document.getElementById(id).addEventListener('change', syncAlphaOutputs);

@@ -413,23 +413,51 @@ Each box sits in a **region** on the 24×24 grid (`OverlayRegion {x,y,w,h}`, the
 same grid the layout widgets use) — it replaced the fixed corners. **The box
 fills its region**: the host frame is sized to the region (`regionFrameCss`) and
 the `.box` is `width/height: 100%` of it, so what the operator draws in the
-editor is what stands on the screen (WYSIWYG). Content scales with the region
-(`overlay.js`'s `regionScale` is `min(w,h)/4`, so the default region — short edge
-4 — draws `size`/`qr_size` as before, a bigger region larger, a smaller one
-smaller) and is centred inside; `overflow: hidden` keeps it within the drawn
-rectangle. `margin` and `max_width` are gone — the region names the place and the
-size. `plain` (no box) drops the background and padding but the box still fills
-the region and centres its content. Layers naming the same region share
-one box and the first of them decides how it looks, so the style is not per
-layer. An item that names **no** region (`region: None`) joins the global box.
-The corner→region migration is one table (`OverlayRegion::PRESETS`), mirrored by
+editor is what stands on the screen (WYSIWYG). **How the content is sized is the
+`fit` field.** `manual` keeps the historical behaviour — font size is
+`size × regionScale` (`regionScale` is `min(w,h)/4`, so the default region's short
+edge 4 draws `size`/`qr_size` as before, a bigger region larger, a smaller one
+smaller), with `padding`/`gap`/`icon_max`/`align` set by hand (em, so they scale
+with the font). `auto` measures the rendered content and scales a `.fitwrap` with
+`transform: scale()` so it fills the box to `fill` percent — re-measured on a
+`ResizeObserver`, on image load, and on each clock tick (its width changes); it
+ignores `padding` (the fill percentage is the margin) and is always centred. Either
+way `overflow: hidden` keeps it in the drawn rectangle. `margin` and `max_width` are
+gone — the region names the place. `plain` (no box) drops the background and padding
+but the box still fills the region. Layers naming the same region share one box and
+the first of them decides how it looks, so the style is not per layer. An item that
+names **no** region (`region: None`) joins the global box. The corner→region
+migration is one table (`OverlayRegion::PRESETS`), mirrored by
 `web/layout-editor.js`'s `OVERLAY_PRESETS` (its preset buttons); keep the two in
 step.
 
-**The one exception is `ItemOverlay::color`, and it recolours the box rather
-than the layer.** One bright page in a dark playlist makes the *global*
-overlay's white clock unreadable, so an override reaching only the item's own
-text would miss the thing that prompted it. Resolved entirely in
+**The global overlay can be pinned to some screens** (`Overlay::screens`): empty is
+every screen (the default, venue-wide), a non-empty list only the named displays.
+`overlay_payload` drops the global layer for a screen not on the list; an item's own
+overlay is not scoped here, because it already shows only where its playlist item
+plays. A name matching no declared screen is inert, not an error.
+
+**An item overlay is additive by default but can replace the global one**
+(`ItemOverlay::override_global`): a drawing override makes `overlay_payload` leave
+the global layer off that screen for as long as the item shows. Because an override
+stands alone, an item now carries **its own sizing and fit** (`fit`/`fill`/`size`/
+`qr_size`/`padding`/`gap`/`icon_max`/`align`) and the **full content set** the
+global overlay has (`show_clock`/`show_seconds`/`show_date`, `qr_source`) — so it
+can stand in for it completely; the admin/playlist "Globales übernehmen" button just
+copies the global config into the item's fields, which works because the two share
+field names. The item's **box background still comes from the global overlay**, so
+the house box keeps one look. Item sizing/fit matter only when the item draws a box
+of its own (its own region, or an override); in a shared box the global layer is
+first and decides the style. **The clamps and the QR (text/cast) resolution are
+shared, not duplicated:** `clamp_overlay_style` / `sanitize_fit`/`_align`/
+`_qr_source` and the `resolve_qr` closure in `overlay_payload` run for the global
+overlay and the item alike, so the two cannot drift.
+
+**In a *shared* box, `ItemOverlay::color` recolours the box rather than the
+layer** (in the item's own box, or an override, it is simply that box's text
+colour). One bright page in a dark playlist makes the *global* overlay's white
+clock unreadable, so a recolour reaching only the item's own text would miss the
+thing that prompted it. Resolved entirely in
 `settings::overlay_payload`, which stamps the colour onto the first layer of the
 target box — `overlay.js` needs no notion of it, and style resolution stays in
 one place. Three rules hold it together:
@@ -442,10 +470,10 @@ one place. Three rules hold it together:
 - **A colour-only item recolours the global box whatever region it names.** With
   nothing drawn it has no box of its own, so its `region` is meaningless and
   honouring it would be a stored setting that silently does nothing.
-- **Only the hue is negotiable.** `color_alpha`, the background and the sizes
-  stay global; an item that could restyle the box completely is the display
-  changing character item by item, which the global-only style was protecting.
-  An unparseable colour falls back to inherit, like an off-grid region.
+- **In a shared box only the hue is negotiable.** `color_alpha`, the background
+  and the sizes are the first (global) layer's there — an item's own sizing takes
+  effect only in a box of its own. An unparseable colour falls back to inherit,
+  like an off-grid region.
 
 The global QR has a **source**, not just a text: `qr_source` is `text` (use
 `qr_text`) or `cast` (resolve the guest URL when drawing). With casting switched

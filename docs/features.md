@@ -221,17 +221,28 @@ a permanent caption — a room name, a phone number, the address for screen shar
 — without that being baked into every asset.
 
 There are two layers. A **global** overlay applies to everything, and a playlist
-item may add **its own** on top of it. The item's layer is deliberately smaller in
-scope (text, image, QR, position) so a display does not change character item by
-item while the playlist runs.
+item may add **its own** — *zusätzlich zum globalen* (beside it) or *globales
+ersetzen* (in its place for that item). The item carries the same content (text,
+image, clock, date, QR) and its own size and fit, so a replacement can stand in
+for the global overlay completely; a **Globales übernehmen** button copies the
+global settings into the item, so changing one aspect needs no looking them up.
+
+The global overlay can also be limited to **specific screens** instead of all of
+them — useful once a venue drives more than one display and a notice belongs on
+only some of them. An item's overlay needs no such setting: it already shows only
+where its playlist item plays.
 
 The box is placed on a **24×24 grid** — the same grid the layout widgets use —
 rather than pinned to a fixed corner. Drag and resize it in the editor, or take
 one of the presets (the old corners, plus *Mitte*) as a starting point. **The box
 fills the rectangle you draw** — what you see in the editor is what stands on the
-screen — and the clock, text and QR scale with it, centred inside; a small
-rectangle in a corner behaves like the old corner badge, a big one is a big
-badge. An item overlay left with no region of its own joins the global box.
+screen. How the content is sized inside it is a choice: **manuell** keeps a set
+size (which still scales with the box) plus the padding, spacing and alignment you
+give it, while **Auto-Fit** measures the content and scales it to fill the box to a
+percentage you pick — so a box you resize keeps its content nicely filled without
+re-tuning. A small rectangle in a corner behaves like the old corner badge, a big
+one is a big badge. An item overlay left with no region of its own joins the global
+box.
 
 The badge does not disappear between items. The controller hands the next page
 its overlay before navigating to it, so the badge is there from the page's first
@@ -248,8 +259,10 @@ the thing that became unreadable. An item that shares the global region
 recolours that shared box; one with a region of its own recolours only its own.
 
 A colour needs no text or QR beside it: a bright page often wants no badge of its
-own, only a readable house clock. Everything else about the look — background,
-opacity, sizes — stays global on purpose.
+own, only a readable house clock. In a **shared** box everything else about the
+look — background, opacity, sizes — stays global; in a box of its own (or when it
+replaces the global) an item uses its own size and fit, while the box background
+still follows the global overlay so the house box keeps one look.
 
 The QR code either encodes a fixed string or **the screen-share address**,
 resolved at the moment it is drawn. That indirection matters: the address is not

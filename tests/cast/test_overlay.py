@@ -525,15 +525,17 @@ async def browser_flow():
               plain.get("bg") == "rgba(0, 0, 0, 0)" and plain.get("pad") == "0px", plain)
 
         print("\n[44b] the box centres inside its region")
-        # No alignment control any more: content is always centred, and the box
-        # sits in the middle of the region it names. A centre region should put
-        # the box near the middle of the viewport; a corner region should not.
+        # Content alignment defaults to centre (manual mode has a left/right choice,
+        # but the default is centre), and it lives on `.fitwrap` now. The box itself
+        # sits in the middle of the region it names: a centre region should put it
+        # near the middle of the viewport; a corner region should not.
         CENTRED = """(() => {
           const h = document.querySelector('[id^="__mcc_overlay"]');
           const box = h && h.shadowRoot && h.shadowRoot.querySelector('.box');
+          const wrap = h && h.shadowRoot && h.shadowRoot.querySelector('.fitwrap');
           if (!box) return JSON.stringify({box: false});
           const r = box.getBoundingClientRect();
-          return JSON.stringify({box: true, align: getComputedStyle(box).textAlign,
+          return JSON.stringify({box: true, align: wrap ? getComputedStyle(wrap).textAlign : null,
                                  cx: (r.left + r.right) / 2, cy: (r.top + r.bottom) / 2,
                                  W: innerWidth, H: innerHeight});
         })()"""
@@ -720,6 +722,40 @@ async def browser_flow():
         check("clearing it puts the global colour back",
               cleared["count"] == 1 and cleared["boxes"][0]["color"] == "rgb(255, 255, 255)",
               cleared)
+        http("PUT", f"/api/playlist/{current}", {"overlay": {"enabled": False}}, port=HTTP)
+
+        print("\n[45d] an item can replace the global overlay, with its own clock")
+        # The global overlay from [45c] is still 'Haus' + a clock. An overriding
+        # item must take its place -- one box, the item's, with the global gone --
+        # and carry the clock itself, which proves items grew the full content set.
+        current = http("GET", "/api/control/current", port=HTTP)[1]["item_id"]
+        http("PUT", f"/api/playlist/{current}",
+             {"overlay": {"enabled": True, "override_global": True, "text": "Nur Item",
+                          "show_clock": True, "region": {"x": 0, "y": 20, "w": 6, "h": 4}}}, port=HTTP)
+        replaced = {}
+        for _ in range(40):
+            replaced = json.loads(await page.eval(BOXES))
+            if replaced["count"] == 1 and "Nur Item" in replaced["text"]:
+                break
+            await asyncio.sleep(0.5)
+        check("the global layer is gone and only the item's box stands",
+              replaced["count"] == 1 and "Nur Item" in replaced["text"]
+              and "Haus" not in replaced["text"], replaced)
+        check("and the item carries its own clock",
+              any(c.isdigit() for c in replaced["text"]), replaced)
+
+        http("PUT", f"/api/playlist/{current}",
+             {"overlay": {"enabled": True, "override_global": False, "text": "Nur Item",
+                          "show_clock": True, "region": {"x": 0, "y": 20, "w": 6, "h": 4}}}, port=HTTP)
+        additive = {}
+        for _ in range(40):
+            additive = json.loads(await page.eval(BOXES))
+            if additive["count"] == 2:
+                break
+            await asyncio.sleep(0.5)
+        check("switching back to additive brings the global box back",
+              additive["count"] == 2 and "Haus" in additive["text"]
+              and "Nur Item" in additive["text"], additive)
         http("PUT", f"/api/playlist/{current}", {"overlay": {"enabled": False}}, port=HTTP)
 
         print("\n[46] on a page from a genuinely foreign origin nothing is fetched")

@@ -165,6 +165,14 @@ pub struct Overlay {
     /// statement, so a presenter cannot clear the house message -- but a venue
     /// that would rather not draw on someone's slides can say so once.
     pub hide_during_cast: bool,
+    /// Which screens the global overlay is drawn on. **Empty means every screen**
+    /// (the historical behaviour, and the venue-wide default); a non-empty list
+    /// restricts it to the named displays. An item's own overlay is unaffected --
+    /// it appears wherever its playlist item plays, which is already a screen
+    /// choice. A name that matches no declared screen is inert, not an error, the
+    /// same forgiveness the rest of the overlay gets.
+    #[serde(default)]
+    pub screens: Vec<String>,
     /// Where the box sits on the 24x24 grid. Replaces the fixed corner, and
     /// subsumes the old `margin` (a region names an absolute place) and
     /// `max_width` (the region's width is the cap).
@@ -172,6 +180,23 @@ pub struct Overlay {
     /// vmin, so one setting reads the same on a 1080p panel and a portrait 4K one.
     pub size: f32,
     pub qr_size: f32,
+    /// How the content is sized inside the drawn box. `"manual"` keeps the
+    /// historical behaviour -- `size` is the font size and the knobs below set
+    /// the spacing by hand -- and `"auto"` measures the rendered content and
+    /// scales it so it fills the box (to `fill` percent), which is what makes a
+    /// box the operator resized hold its content without retuning `size`.
+    pub fit: String,
+    /// Auto-fit only: how much of the box the content fills, in percent. The rest
+    /// is the breathing room around it, which is why auto mode ignores `padding`.
+    pub fill: f32,
+    /// Manual only, all in em (so they scale with `size`): the box's inner
+    /// padding, the gap between stacked layers, and the cap on the icon's height.
+    pub padding: f32,
+    pub gap: f32,
+    pub icon_max: f32,
+    /// Manual only: how the content aligns inside the box -- `"center"`,
+    /// `"left"` or `"right"`. Auto-fit is always centred.
+    pub align: String,
     /// Legacy corner and its spacing, folded into `region` on load and never
     /// written again. Inputs only: an old stored config carries them, a new one
     /// carries `region`.
@@ -219,9 +244,19 @@ impl Default for Overlay {
             qr_source: "text".to_string(),
             qr_label: String::new(),
             hide_during_cast: false,
+            screens: Vec::new(),
             region: OverlayRegion::default(),
             size: 2.4,
             qr_size: 14.0,
+            // Manual by default, with the knobs set to exactly what the runtime
+            // used to hardcode, so an overlay configured before this existed looks
+            // the same until the operator switches it to auto-fit.
+            fit: "manual".to_string(),
+            fill: 90.0,
+            padding: 0.5,
+            gap: 0.5,
+            icon_max: 6.0,
+            align: "center".to_string(),
             position: None,
             margin: None,
             max_width: None,
@@ -237,38 +272,89 @@ impl Default for Overlay {
     }
 }
 
-/// A playlist item's own overlay, drawn *in addition* to the global one.
+/// A playlist item's own overlay.
 ///
-/// Content and a corner only: colours, sizes and opacity come from the global
-/// overlay, so a display does not change character item by item and the playlist
-/// card stays small enough to edit next to everything else on it.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// By default it is drawn *in addition* to the global one; with `override_global`
+/// it stands in its place for this item. Content, a region and a text colour as
+/// before -- and, since an item can now carry its own box, its own sizing and
+/// fit. The box background still comes from the global overlay, so the house box
+/// keeps one look even when an item sets its own size.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ItemOverlay {
     pub enabled: bool,
+    /// Replace the global overlay on this item instead of drawing beside it. The
+    /// global layer is then left off this screen for as long as the item shows.
+    pub override_global: bool,
     pub text: String,
     pub image_asset_id: Option<i64>,
+    pub show_clock: bool,
+    pub show_seconds: bool,
+    pub show_date: bool,
     pub qr_text: String,
+    /// `"text"` uses `qr_text`; `"cast"` resolves the screen-share URL, exactly as
+    /// the global overlay does -- so an item can stand in fully for it.
+    pub qr_source: String,
     pub qr_label: String,
     /// The item's own box region on the 24x24 grid. `None` means "wherever the
-    /// global overlay is", which puts both in one box.
+    /// global overlay is", which puts both in one box (or, when overriding, takes
+    /// the global overlay's place).
     pub region: Option<OverlayRegion>,
     /// Legacy corner, folded into `region` on load and never written again.
     #[serde(default, skip_serializing)]
     pub position: Option<String>,
-    /// Text colour for the box this item lands in, overriding the global one.
+    /// Sizing and fit for the item's own box, mirroring the global overlay's. They
+    /// apply when the item draws a box of its own -- its own region, or an
+    /// override -- and are ignored when it shares the global overlay's box, where
+    /// the first layer (the global one) decides the style.
+    pub fit: String,
+    pub fill: f32,
+    pub size: f32,
+    pub qr_size: f32,
+    pub padding: f32,
+    pub gap: f32,
+    pub icon_max: f32,
+    pub align: String,
+    /// Text colour for the box this item lands in.
     ///
     /// Empty means "the global overlay's colour", the same way an empty
     /// `position` means "wherever the global overlay is".
     ///
-    /// It recolours the *box*, not this layer: the case it exists for is one
-    /// bright page in an otherwise dark playlist, where what becomes unreadable
-    /// is the global overlay's white clock. Reaching only the item's own text
-    /// would leave the thing that prompted it untouched. Only the colour is
-    /// negotiable -- an item that could restyle the box completely would let the
-    /// display change character item by item, which is what a global-only style
-    /// was protecting.
+    /// In a *shared* box it recolours the box, not just this layer: the case it
+    /// exists for is one bright page in an otherwise dark playlist, where what
+    /// becomes unreadable is the global overlay's white clock. In the item's own
+    /// box (or an override) it is simply that box's text colour.
     pub color: String,
+}
+
+impl Default for ItemOverlay {
+    fn default() -> Self {
+        // The style fields mirror the global overlay's defaults, so an item that
+        // only fills in content looks like the global box it is modelled on.
+        Self {
+            enabled: false,
+            override_global: false,
+            text: String::new(),
+            image_asset_id: None,
+            show_clock: false,
+            show_seconds: false,
+            show_date: false,
+            qr_text: String::new(),
+            qr_source: "text".to_string(),
+            qr_label: String::new(),
+            region: None,
+            position: None,
+            fit: "manual".to_string(),
+            fill: 90.0,
+            size: 2.4,
+            qr_size: 14.0,
+            padding: 0.5,
+            gap: 0.5,
+            icon_max: 6.0,
+            align: "center".to_string(),
+            color: String::new(),
+        }
+    }
 }
 
 impl ItemOverlay {
@@ -281,6 +367,11 @@ impl ItemOverlay {
             }
         }
         self.region = self.region.map(OverlayRegion::sanitized);
+        sanitize_qr_source(&mut self.qr_source);
+        clamp_overlay_style(
+            &mut self.fit, &mut self.fill, &mut self.size, &mut self.qr_size,
+            &mut self.padding, &mut self.gap, &mut self.icon_max, &mut self.align,
+        );
         // Falls back to the global colour rather than being refused: the same
         // call an unknown corner gets. A stored colour that is ignored is better
         // than an error on a screen nobody is standing in front of.
@@ -296,7 +387,18 @@ impl ItemOverlay {
     pub fn is_empty(&self) -> bool {
         self.text.trim().is_empty()
             && self.image_asset_id.is_none()
-            && self.qr_text.trim().is_empty()
+            && !self.show_clock
+            && !self.show_date
+            && !self.draws_qr()
+    }
+
+    /// Whether this item's QR would draw: a cast source always offers one, a text
+    /// source only when there is text. Mirrors the global overlay's rule.
+    pub fn draws_qr(&self) -> bool {
+        match self.qr_source.as_str() {
+            "cast" => true,
+            _ => !self.qr_text.trim().is_empty(),
+        }
     }
 
     /// Whether this item contributes a layer of its own.
@@ -408,6 +510,47 @@ fn sanitize_css_value(raw: &str) -> String {
     trimmed.to_string()
 }
 
+fn sanitize_fit(fit: &mut String) {
+    if !matches!(fit.as_str(), "manual" | "auto") {
+        *fit = "manual".to_string();
+    }
+}
+
+fn sanitize_align(align: &mut String) {
+    if !matches!(align.as_str(), "center" | "left" | "right") {
+        *align = "center".to_string();
+    }
+}
+
+fn sanitize_qr_source(source: &mut String) {
+    if !matches!(source.as_str(), "text" | "cast") {
+        *source = "text".to_string();
+    }
+}
+
+/// Clamp the box sizing and fit fields the global overlay and an item's own box
+/// share. One place, so a change to a range cannot land on only one of them.
+#[allow(clippy::too_many_arguments)]
+fn clamp_overlay_style(
+    fit: &mut String,
+    fill: &mut f32,
+    size: &mut f32,
+    qr_size: &mut f32,
+    padding: &mut f32,
+    gap: &mut f32,
+    icon_max: &mut f32,
+    align: &mut String,
+) {
+    sanitize_fit(fit);
+    sanitize_align(align);
+    *fill = fill.clamp(10.0, 100.0);
+    *size = size.clamp(0.5, 20.0);
+    *qr_size = qr_size.clamp(4.0, 60.0);
+    *padding = padding.clamp(0.0, 4.0);
+    *gap = gap.clamp(0.0, 4.0);
+    *icon_max = icon_max.clamp(0.5, 30.0);
+}
+
 impl Overlay {
     /// Clamp what would otherwise be visible nonsense on a screen nobody is
     /// standing in front of. Deliberately forgiving: out-of-range numbers are
@@ -418,11 +561,11 @@ impl Overlay {
         // so it must run before `region` is read below.
         self.migrate_legacy_style();
         self.region = self.region.sanitized();
-        if !matches!(self.qr_source.as_str(), "text" | "cast") {
-            self.qr_source = "text".to_string();
-        }
-        self.size = self.size.clamp(0.5, 20.0);
-        self.qr_size = self.qr_size.clamp(4.0, 60.0);
+        sanitize_qr_source(&mut self.qr_source);
+        clamp_overlay_style(
+            &mut self.fit, &mut self.fill, &mut self.size, &mut self.qr_size,
+            &mut self.padding, &mut self.gap, &mut self.icon_max, &mut self.align,
+        );
         if !is_hex_colour(&self.background_color) {
             self.background_color = "#000000".to_string();
         }
@@ -437,6 +580,15 @@ impl Overlay {
         self.text = self.text.chars().take(500).collect();
         self.qr_text = self.qr_text.chars().take(500).collect();
         self.qr_label = self.qr_label.chars().take(100).collect();
+        // Trim, drop blanks and duplicates, and cap both the count and each name:
+        // the list is operator-typed and an empty one already means "all screens".
+        let mut seen = std::collections::HashSet::new();
+        self.screens = std::mem::take(&mut self.screens)
+            .into_iter()
+            .map(|s| s.trim().chars().take(64).collect::<String>())
+            .filter(|s| !s.is_empty() && seen.insert(s.clone()))
+            .take(64)
+            .collect();
         self
     }
 
@@ -823,6 +975,21 @@ pub async fn overlay_payload(
         return json!({ "locale": "de-DE", "layers": layers });
     }
 
+    // What a QR layer resolves to, for the global overlay and an item alike:
+    // `cast` becomes the screen-share URL (nothing while casting is off or a cast
+    // is already running -- advertising a slot that is taken or refused is worse
+    // than silence), `text` is used verbatim. One closure, so the two cannot drift.
+    let resolve_qr = |source: &str, text: &str| -> String {
+        match source {
+            "cast" if cast_enabled && !casting => match cast_qr_target {
+                CastQrTarget::Screen => crate::cast::sender_url(state, Some(display)),
+                CastQrTarget::Chooser => crate::cast::sender_url(state, None),
+            },
+            "cast" => String::new(),
+            _ => text.to_string(),
+        }
+    };
+
     // Which box the item recolours, and to what. Resolved before the layers are
     // built so the global layer can be stamped on its way out: `overlay.js`
     // styles a box from its *first* layer, so handing it a first layer that
@@ -837,26 +1004,25 @@ pub async fn overlay_payload(
         (target, item.color.clone())
     });
 
-    if overlay.enabled && !overlay.is_empty() {
+    // The global overlay is the venue's, but an operator can pin it to some
+    // screens: an empty list is every screen (the default), a non-empty one only
+    // the named displays. An item's own overlay is not scoped here -- it already
+    // shows only where its playlist item plays.
+    let on_this_screen = overlay.screens.is_empty() || overlay.screens.contains(&display.name);
+
+    // An item may replace the global overlay instead of drawing beside it. Only a
+    // drawing item can -- an item with nothing to show has nothing to replace it
+    // with, so it would just blank the house message.
+    let overrides_global = item.is_some_and(|item| item.draws() && item.override_global);
+
+    if overlay.enabled && !overlay.is_empty() && on_this_screen && !overrides_global {
         let mut layer = serde_json::to_value(&overlay).unwrap_or_else(|_| json!({}));
         if let Some(object) = layer.as_object_mut() {
             object.insert(
                 "image_data".to_string(),
                 json!(image_data_uri(state, overlay.image_asset_id).await),
             );
-            let qr_target = match overlay.qr_source.as_str() {
-                // Resolved here, not stored: see the note on `qr_source`. Nothing
-                // is drawn when casting is switched off -- advertising a way to
-                // share a screen that refuses every sender is worse than silence.
-                // Same while one is running: the slot is taken, so whoever scans
-                // it would be turned away.
-                "cast" if cast_enabled && !casting => match cast_qr_target {
-                    CastQrTarget::Screen => crate::cast::sender_url(state, Some(display)),
-                    CastQrTarget::Chooser => crate::cast::sender_url(state, None),
-                },
-                "cast" => String::new(),
-                _ => overlay.qr_text.clone(),
-            };
+            let qr_target = resolve_qr(&overlay.qr_source, &overlay.qr_text);
             object.insert("qr_modules".to_string(), json!(qr_modules(&qr_target)));
             if let Some((target, color)) = recolour.as_ref() {
                 if *target == overlay.region {
@@ -875,12 +1041,27 @@ pub async fn overlay_payload(
             "region": region,
             "text": item.text,
             "image_data": image_data_uri(state, item.image_asset_id).await,
-            "qr_modules": qr_modules(&item.qr_text),
+            // Clock, date and QR resolve exactly as the global overlay's, so an
+            // item can stand in for it fully when it replaces it.
+            "show_clock": item.show_clock,
+            "show_seconds": item.show_seconds,
+            "show_date": item.show_date,
+            "qr_modules": qr_modules(&resolve_qr(&item.qr_source, &item.qr_text)),
             "qr_label": item.qr_label,
-            // Style follows the global overlay, so a shared box is uniform and a
-            // separate one still looks like it belongs to the same display.
-            "size": overlay.size,
-            "qr_size": overlay.qr_size,
+            // Sizing and fit are the item's own, so an item that sets a different
+            // size or an auto-fit box gets it. They matter only when this is the
+            // box's first layer -- its own region, or an override; in a shared box
+            // the global layer is first and decides the style.
+            "size": item.size,
+            "qr_size": item.qr_size,
+            "fit": item.fit,
+            "fill": item.fill,
+            "padding": item.padding,
+            "gap": item.gap,
+            "icon_max": item.icon_max,
+            "align": item.align,
+            // The box background stays the global overlay's, so the house box keeps
+            // one look even when an item sets its own size.
             "background_color": overlay.background_color,
             "background_alpha": overlay.background_alpha,
             "plain": overlay.plain,
@@ -1227,6 +1408,71 @@ mod tests {
         assert_eq!(a.region, Some(OverlayRegion { x: 0, y: 20, w: 6, h: 4 }));
         let b = ItemOverlay { position: Some(String::new()), ..ItemOverlay::default() }.sanitized();
         assert!(b.region.is_none());
+    }
+
+    #[test]
+    fn overlay_style_and_screens_are_clamped() {
+        let o = Overlay {
+            fit: "sideways".to_string(),
+            align: "diagonal".to_string(),
+            qr_source: "smoke".to_string(),
+            fill: 500.0,
+            size: 0.0,
+            qr_size: 1.0,
+            padding: 99.0,
+            gap: -3.0,
+            icon_max: 0.0,
+            screens: vec![
+                "  left  ".to_string(),
+                "left".to_string(),
+                "".to_string(),
+                "   ".to_string(),
+                "right".to_string(),
+            ],
+            ..Overlay::default()
+        }
+        .sanitized();
+        assert_eq!(o.fit, "manual");
+        assert_eq!(o.align, "center");
+        assert_eq!(o.qr_source, "text");
+        assert_eq!(o.fill, 100.0);
+        assert_eq!(o.size, 0.5);
+        assert_eq!(o.qr_size, 4.0);
+        assert_eq!(o.padding, 4.0);
+        assert_eq!(o.gap, 0.0);
+        assert_eq!(o.icon_max, 0.5);
+        // Trimmed, de-duplicated, blanks dropped.
+        assert_eq!(o.screens, vec!["left".to_string(), "right".to_string()]);
+    }
+
+    #[test]
+    fn an_item_with_only_a_clock_is_not_empty() {
+        let clock = ItemOverlay { enabled: true, show_clock: true, ..ItemOverlay::default() };
+        assert!(!clock.is_empty() && clock.draws());
+        let cast_qr = ItemOverlay { qr_source: "cast".to_string(), ..ItemOverlay::default() };
+        assert!(cast_qr.draws_qr() && !cast_qr.is_empty());
+        let blank = ItemOverlay::default();
+        assert!(blank.is_empty() && !blank.draws());
+    }
+
+    #[test]
+    fn an_item_overlay_style_is_clamped_like_the_global_one() {
+        let i = ItemOverlay {
+            fit: "nope".to_string(),
+            align: "upwards".to_string(),
+            qr_source: "???".to_string(),
+            fill: 0.0,
+            size: 100.0,
+            icon_max: 999.0,
+            ..ItemOverlay::default()
+        }
+        .sanitized();
+        assert_eq!(i.fit, "manual");
+        assert_eq!(i.align, "center");
+        assert_eq!(i.qr_source, "text");
+        assert_eq!(i.fill, 10.0);
+        assert_eq!(i.size, 20.0);
+        assert_eq!(i.icon_max, 30.0);
     }
 
     #[test]

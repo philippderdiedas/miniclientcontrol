@@ -444,72 +444,205 @@
     }
 
     // --- per-item overlay editor ---------------------------------------------
-    // Content, a corner, and the text colour. Sizes and opacity come from the
-    // global overlay in the admin page, so a display keeps one look across items
-    // and this fieldset stays small enough to sit in every card. The colour is
-    // the one exception, because one bright page in a dark playlist makes the
-    // global white clock unreadable and nothing else can answer that.
+    // Content, a region, a text colour, and -- since an item can carry its own
+    // box now -- its own sizing and fit, mirroring the global overlay's. It is
+    // drawn beside the global overlay by default, or in its place with "globales
+    // ersetzen". The box background still comes from the global overlay, so the
+    // house box keeps one look. Sizing/fit apply when the item has a box of its
+    // own (its own region, or an override); in a shared box the global layer is
+    // first and decides the style.
+    // The global and item overlays share field names, which is what lets the
+    // "Globales übernehmen" button fill this editor straight from the global
+    // overlay. The editor is therefore data-driven: `apply(cfg)` writes every
+    // field from a config, `read()` reads them back, and the button is just
+    // `apply(global)`. `enabled` and the additive/replace mode are the item's own,
+    // so they sit outside `apply` -- adopting the global look must not switch them.
+    const HEX6 = /^#[0-9a-f]{6}$/i;
+
     function overlayEditor(initial, assets) {
-      const cfg = initial || {};
+      const uid = 'ov' + Math.random().toString(36).slice(2, 8);
+      const nf = (value, fallback) => {
+        const x = Number(value);
+        return Number.isFinite(x) ? x : fallback;
+      };
+      const radio = (group, value) => el('input', { type: 'radio', name: uid + group, value });
+      const checkbox = () => el('input', { type: 'checkbox' });
+      const mkNum = (min, max, step) => {
+        const n = num('', '5rem', min);
+        n.max = String(max);
+        n.step = String(step);
+        return n;
+      };
 
-      const enabled = el('input', { type: 'checkbox' });
-      enabled.checked = !!cfg.enabled;
+      const enabled = checkbox();
 
-      const text = el('input', { value: cfg.text || '', style: 'width:100%' });
+      // Additive or replace the global overlay -- an either/or, so radios -- with a
+      // button to copy the global settings in, so changing one aspect needs no
+      // looking them up.
+      const addRadio = radio('m', 'add');
+      const ovrRadio = radio('m', 'ovr');
+      const adoptBtn = el('button', { type: 'button', text: 'Globales übernehmen' });
+      const modeRow = el('div', { class: 'grid' },
+        el('label', { class: 'inline' }, addRadio, el('span', { text: 'zusätzlich zum globalen' })),
+        el('label', { class: 'inline' }, ovrRadio, el('span', { text: 'globales ersetzen' })),
+        adoptBtn);
+
+      const text = el('input', { style: 'width:100%' });
       text.placeholder = 'z. B. Mehr Infos';
 
-      const qrText = el('input', { value: cfg.qr_text || '', style: 'width:100%' });
+      const clock = checkbox();
+      const seconds = checkbox();
+      const date = checkbox();
+      const clockRow = el('div', { class: 'grid' },
+        el('label', { class: 'inline' }, clock, el('span', { text: 'Uhr' })),
+        el('label', { class: 'inline' }, seconds, el('span', { text: 'mit Sekunden' })),
+        el('label', { class: 'inline' }, date, el('span', { text: 'Datum' })));
+
+      // QR source mirrors the admin page: own text, the cast URL, or none (a
+      // UI-only value that clears the text with a text source).
+      const qrSrcText = radio('q', 'text');
+      const qrSrcCast = radio('q', 'cast');
+      const qrSrcNone = radio('q', 'none');
+      const qrSrcRow = el('div', { class: 'grid' },
+        el('label', { class: 'inline' }, qrSrcText, el('span', { text: 'eigener Text' })),
+        el('label', { class: 'inline' }, qrSrcCast, el('span', { text: 'Übertragung' })),
+        el('label', { class: 'inline' }, qrSrcNone, el('span', { text: 'keiner' })));
+      const qrText = el('input', { style: 'width:100%' });
       qrText.placeholder = 'URL für den QR-Code';
-      const qrLabel = el('input', { value: cfg.qr_label || '', style: 'width:140px' });
+      const qrLabel = el('input', { style: 'width:140px' });
+      const qrSrc = () => (qrSrcCast.checked ? 'cast' : (qrSrcNone.checked ? 'none' : 'text'));
 
       const image = el('select', {}, el('option', { value: '', text: '(kein Bild)' }));
       for (const a of assets || []) {
         if (!(a.mimetype || '').startsWith('image/')) continue;
         image.append(el('option', { value: String(a.id), text: `#${a.id} – ${a.filename}` }));
       }
-      image.value = cfg.image_asset_id ? String(cfg.image_asset_id) : '';
       const imageThumb = Preview.follow(image, (v) => (assets || []).find((a) => String(a.id) === v));
 
       // Empty (no box) means "join the global overlay's box", so the item
       // editor allows clearing. Placement uses percentages, so it renders
       // correctly even while the fieldset is collapsed.
       const regionEditor = LayoutEditor.create({
-        boxMode: true, region: cfg.region || null, aspect: screenAspect(),
-        allowEmpty: true, el,
+        boxMode: true, region: null, aspect: screenAspect(), allowEmpty: true, el,
       });
 
       // A colour input has no empty state, so the checkbox is what expresses
       // "use the global colour" -- without it there is no way back once a colour
-      // has been picked. Same shape as the admin page's QR choice `keiner`,
-      // which is a UI value with no server-side counterpart.
-      const ownColor = el('input', { type: 'checkbox' });
-      ownColor.checked = !!cfg.color;
-      const color = el('input', { type: 'color', value: cfg.color || '#000000' });
+      // has been picked.
+      const ownColor = checkbox();
+      const color = el('input', { type: 'color' });
       const colorRow = el('label', { class: 'inline' }, ownColor,
         el('span', { text: 'eigene Textfarbe' }), color);
 
+      // --- sizing / fit (the item's own box only) ---
+      const fitManual = radio('f', 'manual');
+      const fitAuto = radio('f', 'auto');
+      const fitRow = el('div', { class: 'grid' },
+        el('label', { class: 'inline' }, fitManual, el('span', { text: 'manuell' })),
+        el('label', { class: 'inline' }, fitAuto, el('span', { text: 'Auto-Fit' })));
+
+      const fill = mkNum(10, 100, 1);
+      const autoRow = el('div', { class: 'grid' }, field('Füllung %', fill));
+      const size = mkNum(0.5, 20, 0.1);
+      const qrSize = mkNum(4, 60, 1);
+      const padding = mkNum(0, 4, 0.1);
+      const gap = mkNum(0, 4, 0.1);
+      const iconMax = mkNum(0.5, 30, 0.5);
+      const align = el('select', {},
+        el('option', { value: 'center', text: 'zentriert' }),
+        el('option', { value: 'left', text: 'links' }),
+        el('option', { value: 'right', text: 'rechts' }));
+      const manualRows = el('div', {},
+        el('div', { class: 'grid' }, field('Schriftgröße (vmin)', size), field('QR-Größe (vmin)', qrSize)),
+        el('div', { class: 'grid' }, field('Innenabstand (em)', padding), field('Abstand (em)', gap)),
+        el('div', { class: 'grid' }, field('Icon-Höhe max (em)', iconMax), field('Ausrichtung', align)));
+
+      const styleHint = el('p', { class: 'muted', style: 'margin:.2rem 0 0; font-size:.8rem',
+        text: 'Größe/Fit gelten, wenn das Item eine eigene Region hat oder das globale ersetzt.' });
+      const styleBox = el('div', {},
+        el('div', { class: 'grid' }, field('Darstellung', fitRow)), autoRow, manualRows, styleHint);
+
       const rows = el('div', {},
+        modeRow,
         el('div', { class: 'grid' }, field('Text', text)),
+        clockRow,
+        qrSrcRow,
         el('div', { class: 'grid' }, field('QR-Code für', qrText), field('QR-Beschriftung', qrLabel)),
         el('div', { class: 'grid' }, field('Bild', el('span', {}, image, imageThumb.element))),
         field('Position (Raster)', regionEditor.root),
-        colorRow);
+        colorRow,
+        styleBox);
 
       const syncColor = () => { color.disabled = !ownColor.checked || rows.hidden; };
-      ownColor.addEventListener('change', syncColor);
-
+      const syncQr = () => { qrText.disabled = qrSrc() !== 'text' || rows.hidden; };
+      const syncFit = () => {
+        const auto = fitAuto.checked;
+        autoRow.hidden = !auto;
+        manualRows.hidden = auto;
+        for (const i of autoRow.querySelectorAll('input, select')) i.disabled = autoRow.hidden || rows.hidden;
+        for (const i of manualRows.querySelectorAll('input, select')) i.disabled = manualRows.hidden || rows.hidden;
+      };
       const sync = () => {
         rows.hidden = !enabled.checked;
         // Disabled as well as hidden, like the scroll editor: a control that does
         // not apply should not be reachable by keyboard either.
-        for (const input of rows.querySelectorAll('input, select')) input.disabled = rows.hidden;
+        for (const input of rows.querySelectorAll('input, select, button')) input.disabled = rows.hidden;
         syncColor();
+        syncQr();
+        syncFit();
       };
+
+      // Fill every field from a config whose names match the overlay's -- the
+      // item's own, or the global overlay for "übernehmen". Mode and `enabled`
+      // are deliberately not touched here.
+      function apply(cfg) {
+        cfg = cfg || {};
+        text.value = cfg.text || '';
+        clock.checked = !!cfg.show_clock;
+        seconds.checked = !!cfg.show_seconds;
+        date.checked = !!cfg.show_date;
+        const src = cfg.qr_source === 'cast' ? 'cast' : ((cfg.qr_text || '').trim() ? 'text' : 'none');
+        qrSrcText.checked = src === 'text';
+        qrSrcCast.checked = src === 'cast';
+        qrSrcNone.checked = src === 'none';
+        qrText.value = cfg.qr_text || '';
+        qrLabel.value = cfg.qr_label || '';
+        image.value = cfg.image_asset_id ? String(cfg.image_asset_id) : '';
+        imageThumb.refresh();
+        regionEditor.setRegion(cfg.region || null);
+        ownColor.checked = !!cfg.color;
+        color.value = HEX6.test(cfg.color || '') ? cfg.color : '#000000';
+        fitAuto.checked = cfg.fit === 'auto';
+        fitManual.checked = cfg.fit !== 'auto';
+        fill.value = cfg.fill ?? 90;
+        size.value = cfg.size ?? 2.4;
+        qrSize.value = cfg.qr_size ?? 14;
+        padding.value = cfg.padding ?? 0.5;
+        gap.value = cfg.gap ?? 0.5;
+        iconMax.value = cfg.icon_max ?? 6;
+        align.value = ['center', 'left', 'right'].includes(cfg.align) ? cfg.align : 'center';
+        sync();
+      }
+
+      enabled.checked = !!(initial && initial.enabled);
+      (initial && initial.override_global ? ovrRadio : addRadio).checked = true;
+      apply(initial);
+
       enabled.addEventListener('change', sync);
-      sync();
+      ownColor.addEventListener('change', syncColor);
+      fitManual.addEventListener('change', syncFit);
+      fitAuto.addEventListener('change', syncFit);
+      for (const r of [qrSrcText, qrSrcCast, qrSrcNone]) r.addEventListener('change', syncQr);
+      adoptBtn.addEventListener('click', async () => {
+        try {
+          const res = await fetch('/api/settings');
+          if (!res.ok) return;
+          apply((await res.json()).overlay || {});
+        } catch (_) { /* leave the fields as they are */ }
+      });
 
       const root = el('fieldset', {},
-        el('legend', { text: 'Overlay (zusätzlich zum globalen)' }),
+        el('legend', { text: 'Overlay' }),
         el('label', { class: 'inline' }, enabled, el('span', { text: 'für dieses Item einblenden' })),
         rows);
 
@@ -518,13 +651,26 @@
         read() {
           return {
             enabled: enabled.checked,
+            override_global: ovrRadio.checked,
             text: text.value,
-            qr_text: qrText.value.trim(),
+            show_clock: clock.checked,
+            show_seconds: seconds.checked,
+            show_date: date.checked,
+            qr_source: qrSrc() === 'cast' ? 'cast' : 'text',
+            qr_text: qrSrc() === 'text' ? qrText.value.trim() : '',
             qr_label: qrLabel.value,
             image_asset_id: image.value ? Number(image.value) : null,
             region: regionEditor.read(),
             // Empty means "the global colour", which is what the server reads it as.
             color: ownColor.checked ? color.value : '',
+            fit: fitAuto.checked ? 'auto' : 'manual',
+            fill: nf(fill.value, 90),
+            size: nf(size.value, 2.4),
+            qr_size: nf(qrSize.value, 14),
+            padding: nf(padding.value, 0.5),
+            gap: nf(gap.value, 0.5),
+            icon_max: nf(iconMax.value, 6),
+            align: align.value,
           };
         },
       };
