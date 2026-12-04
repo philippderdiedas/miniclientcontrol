@@ -471,6 +471,13 @@
       // turns scaling off) and the two elements it measures.
       const entry = boxes.get(key);
       if (entry) {
+        // A persisting region (the global box across item changes) gets a fresh
+        // box every render; unobserve the superseded one, or the single observer
+        // keeps a strong reference to every detached box div for the life of the
+        // page -- a slow leak over a kiosk's long uptime.
+        if (resizeObs && entry.box && entry.box !== box) {
+          try { resizeObs.unobserve(entry.box); } catch (_) { /* already gone */ }
+        }
         entry.box = box;
         entry.fitwrap = fitwrap;
         entry.autoFill = group[0].fit === 'auto' ? group[0].fill : 0;

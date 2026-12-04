@@ -758,6 +758,28 @@ async def browser_flow():
               and "Nur Item" in additive["text"], additive)
         http("PUT", f"/api/playlist/{current}", {"overlay": {"enabled": False}}, port=HTTP)
 
+        print("\n[45e] a cast-QR-only override does not blank the house overlay when casting is off")
+        # The global overlay from [45c] is still 'Haus' + a clock. An item that
+        # overrides with nothing but a cast-sourced QR draws *nothing* while
+        # casting is off (the QR resolves to empty), so it must not suppress the
+        # global -- or the screen goes blank for the item's whole duration. The
+        # override gate was cast-blind before: draws() counts a cast QR whether or
+        # not casting is on, while the content it stands for is cast-state-dependent.
+        http("PUT", "/api/settings", {"cast_enabled": False}, port=HTTP)
+        http("PUT", f"/api/playlist/{current}",
+             {"overlay": {"enabled": True, "override_global": True, "text": "",
+                          "qr_source": "cast", "region": {"x": 0, "y": 20, "w": 6, "h": 4}}}, port=HTTP)
+        kept = {}
+        for _ in range(40):
+            kept = json.loads(await page.eval(BOXES))
+            if kept["count"] == 1 and "Haus" in kept["text"]:
+                break
+            await asyncio.sleep(0.5)
+        check("the house overlay still stands -- an empty override did not blank it",
+              kept["count"] == 1 and "Haus" in kept["text"], kept)
+        http("PUT", f"/api/playlist/{current}", {"overlay": {"enabled": False}}, port=HTTP)
+        http("PUT", "/api/settings", {"cast_enabled": True}, port=HTTP)
+
         print("\n[46] on a page from a genuinely foreign origin nothing is fetched")
         # Reached by the LAN address on purpose. Chromium's Local Network Access
         # refuses requests to 127.0.0.1 from any origin that is not itself

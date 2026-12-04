@@ -309,8 +309,12 @@ pub struct ItemOverlay {
     /// the first layer (the global one) decides the style.
     pub fit: String,
     pub fill: f32,
-    pub size: f32,
-    pub qr_size: f32,
+    /// `None` inherits the global overlay's size. An item overlay stored before
+    /// items carried their own sizing has no `size`/`qr_size` key, so it followed
+    /// the global then -- and keeps following it now, instead of silently jumping
+    /// to the default after an upgrade. A value set through the editor overrides it.
+    pub size: Option<f32>,
+    pub qr_size: Option<f32>,
     pub padding: f32,
     pub gap: f32,
     pub icon_max: f32,
@@ -346,8 +350,8 @@ impl Default for ItemOverlay {
             position: None,
             fit: "manual".to_string(),
             fill: 90.0,
-            size: 2.4,
-            qr_size: 14.0,
+            size: None,
+            qr_size: None,
             padding: 0.5,
             gap: 0.5,
             icon_max: 6.0,
@@ -368,10 +372,17 @@ impl ItemOverlay {
         }
         self.region = self.region.map(OverlayRegion::sanitized);
         sanitize_qr_source(&mut self.qr_source);
+        // `size`/`qr_size` are optional (`None` inherits the global's); clamp the
+        // value when there is one through the same shared helper as the global so
+        // the two cannot drift, and leave the inherit state alone.
+        let mut size = self.size.unwrap_or(2.4);
+        let mut qr_size = self.qr_size.unwrap_or(14.0);
         clamp_overlay_style(
-            &mut self.fit, &mut self.fill, &mut self.size, &mut self.qr_size,
+            &mut self.fit, &mut self.fill, &mut size, &mut qr_size,
             &mut self.padding, &mut self.gap, &mut self.icon_max, &mut self.align,
         );
+        self.size = self.size.map(|_| size);
+        self.qr_size = self.qr_size.map(|_| qr_size);
         // Falls back to the global colour rather than being refused: the same
         // call an unknown corner gets. A stored colour that is ignored is better
         // than an error on a screen nobody is standing in front of.
@@ -990,6 +1001,21 @@ pub async fn overlay_payload(
         }
     };
 
+    // Whether an item actually draws something *given the current cast state*: a
+    // cast-sourced QR resolves to nothing while casting is off, so an item whose
+    // only content is that QR draws nothing now. `draws()` cannot see that -- it is
+    // the static "would draw if casting were on" test -- so gating an override on it
+    // would suppress the global overlay for an item that then renders nothing,
+    // blanking the house message on a screen nobody is standing in front of.
+    let draws_now = |item: &ItemOverlay| -> bool {
+        item.enabled
+            && (!item.text.trim().is_empty()
+                || item.image_asset_id.is_some()
+                || item.show_clock
+                || item.show_date
+                || !resolve_qr(&item.qr_source, &item.qr_text).trim().is_empty())
+    };
+
     // Which box the item recolours, and to what. Resolved before the layers are
     // built so the global layer can be stamped on its way out: `overlay.js`
     // styles a box from its *first* layer, so handing it a first layer that
@@ -1000,7 +1026,7 @@ pub async fn overlay_payload(
     let recolour = item.filter(|item| item.recolours()).map(|item| {
         // An item that draws nothing has no box of its own, so it recolours the
         // global one -- the region it might carry says nothing then.
-        let target = if item.draws() { item.region } else { None }.unwrap_or(overlay.region);
+        let target = if draws_now(item) { item.region } else { None }.unwrap_or(overlay.region);
         (target, item.color.clone())
     });
 
@@ -1013,7 +1039,7 @@ pub async fn overlay_payload(
     // An item may replace the global overlay instead of drawing beside it. Only a
     // drawing item can -- an item with nothing to show has nothing to replace it
     // with, so it would just blank the house message.
-    let overrides_global = item.is_some_and(|item| item.draws() && item.override_global);
+    let overrides_global = item.is_some_and(|item| draws_now(item) && item.override_global);
 
     if overlay.enabled && !overlay.is_empty() && on_this_screen && !overrides_global {
         let mut layer = serde_json::to_value(&overlay).unwrap_or_else(|_| json!({}));
@@ -1033,7 +1059,7 @@ pub async fn overlay_payload(
         layers.push(layer);
     }
 
-    if let Some(item) = item.filter(|item| item.draws()) {
+    if let Some(item) = item.filter(|&item| draws_now(item)) {
         // An item that names no region joins the global overlay's box, which is
         // the arrangement that needs no thought from whoever fills in the card.
         let region = item.region.unwrap_or(overlay.region);
@@ -1052,8 +1078,10 @@ pub async fn overlay_payload(
             // size or an auto-fit box gets it. They matter only when this is the
             // box's first layer -- its own region, or an override; in a shared box
             // the global layer is first and decides the style.
-            "size": item.size,
-            "qr_size": item.qr_size,
+            // `None` inherits the global's size, the way an item layer did before
+            // items carried their own -- so an upgrade does not resize an old box.
+            "size": item.size.unwrap_or(overlay.size),
+            "qr_size": item.qr_size.unwrap_or(overlay.qr_size),
             "fit": item.fit,
             "fill": item.fill,
             "padding": item.padding,
@@ -1462,7 +1490,7 @@ mod tests {
             align: "upwards".to_string(),
             qr_source: "???".to_string(),
             fill: 0.0,
-            size: 100.0,
+            size: Some(100.0),
             icon_max: 999.0,
             ..ItemOverlay::default()
         }
@@ -1471,8 +1499,22 @@ mod tests {
         assert_eq!(i.align, "center");
         assert_eq!(i.qr_source, "text");
         assert_eq!(i.fill, 10.0);
-        assert_eq!(i.size, 20.0);
+        assert_eq!(i.size, Some(20.0));
         assert_eq!(i.icon_max, 30.0);
+    }
+
+    #[test]
+    fn an_item_without_a_size_keeps_inheriting_the_global_one() {
+        // A pre-feature item overlay has no size/qr_size key -> `None`, which must
+        // survive sanitising so the payload can fall back to the global's size
+        // rather than resizing the box to the default after an upgrade.
+        let i = ItemOverlay { ..ItemOverlay::default() }.sanitized();
+        assert_eq!(i.size, None);
+        assert_eq!(i.qr_size, None);
+        // And an item that deserialises without the keys defaults to inherit, too.
+        let from_json: ItemOverlay = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert_eq!(from_json.size, None);
+        assert_eq!(from_json.qr_size, None);
     }
 
     #[test]
